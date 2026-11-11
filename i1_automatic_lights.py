@@ -6,6 +6,8 @@ Copyright (c) 2025 the_louie
 from __future__ import annotations
 
 import datetime
+import json
+import os
 import random
 import time
 from dataclasses import dataclass, field
@@ -32,6 +34,38 @@ TIME_STATE_ENTITY = "irisone.time_state"
 
 # State machine order for cumulative scene merging on init
 STATE_ORDER = ("night", "morning", "late_morning", "day", "evening", "early_night")
+
+# T-79: the last scene this app applied, kept across restarts so a restart only
+# replays the scenes it actually missed. Without it, every restart replayed the
+# whole day and turned off lights people had switched on (office ceiling light,
+# 2026-11-11 20:12). Older than this, the record says nothing about today and the
+# full replay is used. The longest real scene is a midsummer "day" of ~17 h.
+DEFAULT_SCENE_STATE_FILE = "/conf/automatic_lights_scene.json"
+SCENE_RECORD_MAX_AGE = 20 * 3600
+
+
+def scenes_to_replay(last_scene, last_at, target, now, max_age=SCENE_RECORD_MAX_AGE):
+    """The scenes a (re)starting app must apply to reach `target`.
+
+    Scenes are deltas, so the answer is the run of scenes after the last one
+    applied, up to and including `target`:
+    - nothing recorded, record too old, or unknown names: the whole chain from
+      night (the behaviour before T-79, right for a first start);
+    - the same scene: nothing; the lights are as people left them;
+    - an earlier scene today: the ones in between, e.g. evening -> early_night;
+    - a later scene than target: midnight passed, so night through target.
+    """
+    full = list(STATE_ORDER[: STATE_ORDER.index(target) + 1]) \
+        if target in STATE_ORDER else [target]
+    if (last_scene not in STATE_ORDER or target not in STATE_ORDER
+            or last_at is None or now - last_at > max_age):
+        return full
+    li, ti = STATE_ORDER.index(last_scene), STATE_ORDER.index(target)
+    if li == ti:
+        return []
+    if li < ti:
+        return list(STATE_ORDER[li + 1: ti + 1])
+    return full
 
 # Verification: how long after the last staggered command to check the result,
 # how many results to keep, and when to summarise the day.
@@ -178,6 +212,7 @@ class AutomaticLights(hass.Hass):
         self.repeat_after: float = policy.DEFAULT_REPEAT_AFTER
         self._notify_state: dict[str, float] = {}
         self._pending_timers: list = []
+        self.scene_state_file: str = DEFAULT_SCENE_STATE_FILE
 
     def initialize(self):
         """Initialize the app."""
@@ -197,7 +232,18 @@ class AutomaticLights(hass.Hass):
         self._schedule_daily_report()
 
         self._audit_lighting_groups("startup")
-        self._activate_cumulative_state(self.current_state)
+        self.scene_state_file = self.args.get("scene_state_file", DEFAULT_SCENE_STATE_FILE)
+        last_scene, last_at = self._load_scene_record()
+        chain = scenes_to_replay(last_scene, last_at, self.current_state, time.time())
+        if chain:
+            self._activate_cumulative_state(self.current_state, chain)
+        else:
+            self.log(
+                "[F010] Restart in '{}', the scene last applied at {}: nothing missed, "
+                "lights left as they are".format(
+                    self.current_state,
+                    time.strftime("%H:%M", time.localtime(last_at))))
+        self._save_scene_record(self.current_state)
 
         self.log("[A003] Initialization complete: state={}".format(self.current_state))
 
@@ -1531,11 +1577,37 @@ class AutomaticLights(hass.Hass):
 
         self.log("[E001] Transitioning to scene '{}'".format(scene_name))
         self.current_state = scene_name
+        if scene_name in STATE_ORDER:  # manual test scenes are not part of the day
+            self._save_scene_record(scene_name)
         self.set_state(TIME_STATE_ENTITY, state=scene_name)
         self._no_transition_log_counter = 0
         self._activate_scene(scene_name, immediate=immediate)
 
-    def _activate_cumulative_state(self, target_state: str):
+    def _load_scene_record(self) -> tuple[str | None, float | None]:
+        """The last scene applied and when (epoch), or (None, None)."""
+        try:
+            with open(self.scene_state_file) as handle:
+                data = json.load(handle)
+            return str(data["scene"]), float(data["at"])
+        except FileNotFoundError:
+            return None, None
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self.log("[F011] Scene record unreadable ({}); full replay".format(exc),
+                     level="WARNING")
+            return None, None
+
+    def _save_scene_record(self, scene_name: str) -> None:
+        """Record the scene just applied. A failed write only costs a full replay."""
+        tmp = "{}.tmp".format(self.scene_state_file)
+        try:
+            with open(tmp, "w") as handle:
+                json.dump({"scene": scene_name, "at": time.time()}, handle)
+            os.replace(tmp, self.scene_state_file)
+        except OSError as exc:
+            self.log("[F012] Could not save the scene record ({})".format(exc),
+                     level="WARNING")
+
+    def _activate_cumulative_state(self, target_state: str, chain_names=None):
         """Replay all scenes from night through target_state to build cumulative state.
 
         Scenes are deltas: each only defines the groups it changes. On init, we
@@ -1552,12 +1624,13 @@ class AutomaticLights(hass.Hass):
                 self._activate_scene(target_state, immediate=True)
             return
 
-        target_idx = STATE_ORDER.index(target_state)
-        # Walk night -> ... -> target_state, merging group states
+        if chain_names is None:
+            chain_names = STATE_ORDER[: STATE_ORDER.index(target_state) + 1]
+        # Walk the chain (night -> ... -> target_state, or only the missed
+        # scenes after a restart, T-79), merging group states
         merged: dict[str, bool] = {}
         chain = []
-        for i in range(target_idx + 1):
-            state_name = STATE_ORDER[i]
+        for state_name in chain_names:
             if state_name in self.scenes:
                 for group_name, target in self.scenes[state_name].items():
                     merged[group_name] = target
