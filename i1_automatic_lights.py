@@ -1579,7 +1579,7 @@ class AutomaticLights(hass.Hass):
         self.current_state = scene_name
         if scene_name in STATE_ORDER:  # manual test scenes are not part of the day
             self._save_scene_record(scene_name)
-        self.set_state(TIME_STATE_ENTITY, state=scene_name)
+        self.set_state(TIME_STATE_ENTITY, state=scene_name, replace=True)  # T-78
         self._no_transition_log_counter = 0
         self._activate_scene(scene_name, immediate=immediate)
 
