@@ -24,12 +24,19 @@ automatic_lights:
     room_delay_min: 30    # seconds between different areas
     room_delay_max: 120   # seconds between different areas
 
+  # OPTIONAL. If AppDaemon or Home Assistant restarts while a staggered scene is
+  # still sending its commands (9-15 min per scene), the app sends the rest this
+  # many seconds after it starts again, skipping any light a person changed in
+  # the meantime. Default 60: lights read "unavailable" right after an HA restart.
+  # resume_delay_seconds: 60
+
   # Scene configurations
   # State order: night → morning → late_morning → day → evening → early_night → night
   # Scenes are cumulative: each scene only defines the groups it changes.
   # Groups not listed in a scene retain their state from earlier transitions.
-  # On init/restart, the app replays all predecessor scenes up to the current
-  # state to reconstruct the correct cumulative lighting state.
+  # On a first start, the app replays all predecessor scenes up to the current
+  # state to reconstruct the correct cumulative lighting state. On a restart it
+  # replays only the scenes it missed (T-79) and finishes an interrupted one (T-80).
   # ── Telling someone when a light misbehaves ──────────────────────────
   # OPTIONAL. Without it, divergences are logged and nobody is told -- the app
   # says so once at startup (N002) rather than pretending otherwise.

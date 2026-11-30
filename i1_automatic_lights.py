@@ -43,6 +43,14 @@ STATE_ORDER = ("night", "morning", "late_morning", "day", "evening", "early_nigh
 DEFAULT_SCENE_STATE_FILE = "/conf/automatic_lights_scene.json"
 SCENE_RECORD_MAX_AGE = 20 * 3600
 
+# T-80: a staggered scene takes 9-15 minutes (measured 2026-11-21..30: 555-923 s,
+# median 764 s, 39 scenes). The record also lists the commands not yet sent, so a
+# restart inside that window finishes the scene instead of leaving those lights as
+# they were until the next scene, hours later. The resume waits a minute: right
+# after a Home Assistant restart the lights read "unavailable" until their
+# integrations are up, and a command sent then is lost.
+DEFAULT_RESUME_DELAY_SECONDS = 60.0
+
 
 def scenes_to_replay(last_scene, last_at, target, now, max_age=SCENE_RECORD_MAX_AGE):
     """The scenes a (re)starting app must apply to reach `target`.
@@ -66,6 +74,41 @@ def scenes_to_replay(last_scene, last_at, target, now, max_age=SCENE_RECORD_MAX_
     if li < ti:
         return list(STATE_ORDER[li + 1: ti + 1])
     return full
+
+
+def unsent_to_resume(last_scene, last_at, target, now, unsent, replayed,
+                     max_age=SCENE_RECORD_MAX_AGE):
+    """T-80: which unsent commands of an interrupted scene to send after a restart.
+
+    Only when the restart continues from the recorded scene (same scene, or a
+    later one the same day). A full replay (no record, a stale one, or midnight
+    passed) rebuilds the day and supersedes them. A light the replay just
+    commanded is the replay's, not the old scene's.
+    """
+    if (last_scene not in STATE_ORDER or target not in STATE_ORDER
+            or last_at is None or now - last_at > max_age
+            or STATE_ORDER.index(last_scene) > STATE_ORDER.index(target)):
+        return []
+    return [u for u in unsent if u["entity"] not in replayed]
+
+
+def resume_decision(before, current, target: bool) -> str:
+    """What to do, after a restart, with one light the scene never got to.
+
+    - "already": it is in the state the scene wanted; nothing to send.
+    - "command": it is as it was when the scene started (or unreadable, where
+      sending is what the stagger would have done), so send the command now.
+    - "skip": it changed since the scene started and not to the scene's state,
+      so a person (or another app) set it; T-79's rule is to leave it alone.
+    """
+    want = "on" if target else "off"
+    if current is None or current in HA_UNAVAILABLE_STATES:
+        return "command"
+    if current == want:
+        return "already"
+    if current == before:
+        return "command"
+    return "skip"
 
 # Verification: how long after the last staggered command to check the result,
 # how many results to keep, and when to summarise the day.
@@ -213,6 +256,10 @@ class AutomaticLights(hass.Hass):
         self._notify_state: dict[str, float] = {}
         self._pending_timers: list = []
         self.scene_state_file: str = DEFAULT_SCENE_STATE_FILE
+        # T-80: staggered commands not yet sent: entity, target, area, group and
+        # the state the light had when the scene started ("before").
+        self._pending: list[dict] = []
+        self.resume_delay: float = DEFAULT_RESUME_DELAY_SECONDS
 
     def initialize(self):
         """Initialize the app."""
@@ -233,17 +280,32 @@ class AutomaticLights(hass.Hass):
 
         self._audit_lighting_groups("startup")
         self.scene_state_file = self.args.get("scene_state_file", DEFAULT_SCENE_STATE_FILE)
+        self.resume_delay = self._positive_number(
+            self.args.get("resume_delay_seconds"), DEFAULT_RESUME_DELAY_SECONDS,
+            "resume_delay_seconds")
         last_scene, last_at = self._load_scene_record()
-        chain = scenes_to_replay(last_scene, last_at, self.current_state, time.time())
+        unsent = self._load_unsent_commands()
+        now = time.time()
+        chain = scenes_to_replay(last_scene, last_at, self.current_state, now)
+        replayed: set[str] = set()
         if chain:
-            self._activate_cumulative_state(self.current_state, chain)
+            replayed = self._activate_cumulative_state(self.current_state, chain)
         else:
             self.log(
                 "[F010] Restart in '{}', the scene last applied at {}: nothing missed, "
                 "lights left as they are".format(
                     self.current_state,
                     time.strftime("%H:%M", time.localtime(last_at))))
+        self._pending = unsent_to_resume(
+            last_scene, last_at, self.current_state, now, unsent, replayed)
         self._save_scene_record(self.current_state)
+        if self._pending:
+            self.log(
+                "[F013] Scene '{}' was interrupted with {} commands unsent ({}): "
+                "resuming in {:.0f}s".format(
+                    last_scene, len(self._pending),
+                    ", ".join(u["entity"] for u in self._pending), self.resume_delay))
+            self._pending_timers.append(self.run_in(self._resume_unsent, self.resume_delay))
 
         self.log("[A003] Initialization complete: state={}".format(self.current_state))
 
@@ -1577,6 +1639,7 @@ class AutomaticLights(hass.Hass):
 
         self.log("[E001] Transitioning to scene '{}'".format(scene_name))
         self.current_state = scene_name
+        self._pending = []  # the new scene's own commands replace the old ones
         if scene_name in STATE_ORDER:  # manual test scenes are not part of the day
             self._save_scene_record(scene_name)
         self.set_state(TIME_STATE_ENTITY, state=scene_name, replace=True)  # T-78
@@ -1596,18 +1659,37 @@ class AutomaticLights(hass.Hass):
                      level="WARNING")
             return None, None
 
+    def _load_unsent_commands(self) -> list[dict]:
+        """T-80: the staggered commands the last scene had not sent yet."""
+        try:
+            with open(self.scene_state_file) as handle:
+                raw = json.load(handle).get("pending") or []
+            return [
+                {"entity": str(u["entity"]), "target": bool(u["target"]),
+                 "before": u.get("before"), "area": str(u.get("area", "unknown")),
+                 "group": str(u.get("group", ""))}
+                for u in raw
+            ]
+        except FileNotFoundError:
+            return []
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            self.log("[F011] Scene record unreadable ({}); no resume".format(exc),
+                     level="WARNING")
+            return []
+
     def _save_scene_record(self, scene_name: str) -> None:
         """Record the scene just applied. A failed write only costs a full replay."""
         tmp = "{}.tmp".format(self.scene_state_file)
         try:
             with open(tmp, "w") as handle:
-                json.dump({"scene": scene_name, "at": time.time()}, handle)
+                json.dump({"scene": scene_name, "at": time.time(),
+                           "pending": self._pending}, handle)
             os.replace(tmp, self.scene_state_file)
         except OSError as exc:
             self.log("[F012] Could not save the scene record ({})".format(exc),
                      level="WARNING")
 
-    def _activate_cumulative_state(self, target_state: str, chain_names=None):
+    def _activate_cumulative_state(self, target_state: str, chain_names=None) -> set[str]:
         """Replay all scenes from night through target_state to build cumulative state.
 
         Scenes are deltas: each only defines the groups it changes. On init, we
@@ -1622,7 +1704,7 @@ class AutomaticLights(hass.Hass):
             )
             if target_state in self.scenes:
                 self._activate_scene(target_state, immediate=True)
-            return
+            return set()
 
         if chain_names is None:
             chain_names = STATE_ORDER[: STATE_ORDER.index(target_state) + 1]
@@ -1672,7 +1754,7 @@ class AutomaticLights(hass.Hass):
 
         if not entities:
             self.log("[F008] No entities to control after cumulative merge")
-            return
+            return set()
 
         self.log(
             "[F009] Immediate control for {} entities (cumulative)".format(
@@ -1681,6 +1763,7 @@ class AutomaticLights(hass.Hass):
         )
         for ec in entities:
             self._turn_onoff(entity=ec.entity_id, state=ec.target_state)
+        return {ec.entity_id for ec in entities}
 
     def _activate_scene(self, scene_name: str, *, immediate: bool = False):
         """Activate a scene by controlling its group entities."""
@@ -1774,6 +1857,7 @@ class AutomaticLights(hass.Hass):
 
         current_delay = 0.0
         max_delay = 0.0
+        pending: list[dict] = []
 
         for area in areas:
             area_entities = area_groups[area]
@@ -1796,12 +1880,17 @@ class AutomaticLights(hass.Hass):
                 )
 
                 handle = self.run_in(
-                    self._turn_onoff,
+                    self._stagger_step,
                     entity_delay,
                     entity=ec.entity_id,
                     state=ec.target_state,
                 )
                 self._pending_timers.append(handle)
+                pending.append({
+                    "entity": ec.entity_id, "target": ec.target_state,
+                    "before": self.get_state(ec.entity_id),
+                    "area": ec.area, "group": ec.group,
+                })
                 max_delay = max(max_delay, entity_delay)
 
             if len(areas) > 1:
@@ -1815,7 +1904,52 @@ class AutomaticLights(hass.Hass):
                 max_delay
             )
         )
+        # T-80: written before the first command, so a restart from here on
+        # knows what is still to be sent.
+        self._pending = pending
+        self._persist_unsent()
         return max_delay
+
+    def _persist_unsent(self) -> None:
+        """Save the unsent list with the day's scene; manual test scenes are
+        not part of the day and must not become the record (T-79)."""
+        if self.current_state in STATE_ORDER:
+            self._save_scene_record(self.current_state)
+
+    def _stagger_step(self, **kwargs):
+        """One staggered command, then strike it from the unsent list."""
+        self._turn_onoff(**kwargs)
+        entity, state = kwargs.get("entity"), kwargs.get("state")
+        for i, unsent in enumerate(self._pending):
+            if unsent["entity"] == entity and unsent["target"] == state:
+                del self._pending[i]
+                self._persist_unsent()
+                break
+
+    def _resume_unsent(self, **kwargs):
+        """T-80: send what an interrupted scene never sent, unless a person
+        changed that light since the scene started."""
+        unsent, self._pending = self._pending, []
+        sent: list[EntityControl] = []
+        skipped = already = 0
+        for u in unsent:
+            current = self.get_state(u["entity"])
+            verdict = resume_decision(u.get("before"), current, u["target"])
+            if verdict == "skip":
+                skipped += 1
+                self.log(
+                    "[F014] {} not resumed: it was {} when the scene started and is "
+                    "{} now, so someone changed it".format(u["entity"], u.get("before"), current))
+            elif verdict == "already":
+                already += 1
+            else:
+                self._turn_onoff(entity=u["entity"], state=u["target"])
+                sent.append(EntityControl(u["entity"], u["target"], u["area"], u["group"]))
+        self._persist_unsent()
+        self.log(
+            "[F015] Interrupted scene resumed: {} sent, {} already right, {} left "
+            "as a person set them".format(len(sent), already, skipped))
+        self._schedule_verification(self.current_state, sent, 0.0)
 
     def _turn_onoff(self, **kwargs):
         """Turn an entity on or off, and be honest about whether it can land."""

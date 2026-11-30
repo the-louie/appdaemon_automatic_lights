@@ -70,6 +70,15 @@ All log messages use bracketed codes for traceability:
 
 When adding new log lines, follow this convention and use the next available code in the appropriate range.
 
+### Restarts: `F010`-`F015` (T-79, T-80)
+
+The scene record (`/conf/automatic_lights_scene.json`) holds the last scene applied and
+the staggered commands not yet sent (`pending`, each with the light's state when the
+scene started). A restart replays only missed scenes (`F010`, T-79). If the record still
+lists unsent commands, the app sends them `resume_delay_seconds` (60) after start
+(`F013`), skipping any light that changed since the scene started (`F014`), and
+summarises (`F015`). `F011`/`F012`: the record could not be read or written.
+
 ### The `U0xx` range, and why it exists
 
 Added 2026-09-03 (S4-04). `group.bedroom_lightning` had one member, that member was
