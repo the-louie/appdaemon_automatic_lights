@@ -1601,9 +1601,17 @@ class AutomaticLights(hass.Hass):
         self._start_scene("late_morning")
 
     def _on_early_night_schedule(self, **kwargs):
-        """Scheduled early night callback."""
+        """Scheduled early night callback.
+
+        H-66: from any daytime state, not only evening. On a dark day the solar
+        threshold is never reached, so there is no day and no evening; the old
+        evening-only guard then skipped early_night silently (2026-12-02).
+        """
+        if self.current_state in ("early_night", "night"):
+            return
         if self.current_state != "evening":
-            return  # Only transition to early_night from evening
+            self.log("[E010] early_night from '{}' (no evening today: a dark day)".format(
+                self.current_state))
         self._start_scene("early_night")
 
     def _on_night_schedule(self, **kwargs):
