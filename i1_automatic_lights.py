@@ -273,6 +273,9 @@ class AutomaticLights(hass.Hass):
         self._load_config()
         self._setup_groups_and_areas()
         self.current_state = self._calculate_state()
+        # H-67: publish at start too, or readers keep the pre-restart value
+        # until the next transition (2026-12-02: late_morning until 21:18).
+        self.set_state(TIME_STATE_ENTITY, state=self.current_state, replace=True)
 
         self._register_listeners()
         self._schedule_daily_events()
