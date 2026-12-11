@@ -1643,9 +1643,11 @@ class AutomaticLights(hass.Hass):
             )
             return
 
-        # Cancel any pending staggered timers from the previous scene
+        # Cancel any pending staggered timers from the previous scene. The list also
+        # holds timers that have already run, so silent=True: AppDaemon otherwise
+        # logs "Invalid callback handle" for each (42 a night, H-71).
         for handle in self._pending_timers:
-            self.cancel_timer(handle)
+            self.cancel_timer(handle, silent=True)
         self._pending_timers.clear()
 
         self.log("[E001] Transitioning to scene '{}'".format(scene_name))
