@@ -37,6 +37,11 @@ automatic_lights:
   # On a first start, the app replays all predecessor scenes up to the current
   # state to reconstruct the correct cumulative lighting state. On a restart it
   # replays only the scenes it missed (T-79) and finishes an interrupted one (T-80).
+  # OPTIONAL, H-78. Publish what the current scene commands on
+  # irisone.intent_<app name>, for the 3-hourly expected-state check
+  # (appdaemon_state_check). Default false.
+  # publish_intent: false
+
   # ── Telling someone when a light misbehaves ──────────────────────────
   # OPTIONAL. Without it, divergences are logged and nobody is told -- the app
   # says so once at startup (N002) rather than pretending otherwise.

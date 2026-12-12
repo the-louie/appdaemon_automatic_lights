@@ -67,6 +67,7 @@ All log messages use bracketed codes for traceability:
 - `U0xx` — Reachability audit: entities that cannot respond to a command (U001-U013)
 - `V0xx` — Verification: whether a scene's commands actually took effect (V001-V008)
 - `N0xx` — Notification of divergences (N001-N006)
+- `I0xx` — Intent publishing for the expected-state check, H-78 (I001: the write failed)
 
 When adding new log lines, follow this convention and use the next available code in the appropriate range.
 

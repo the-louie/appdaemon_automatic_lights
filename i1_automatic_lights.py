@@ -16,6 +16,7 @@ import appdaemon.plugins.hass.hassapi as hass
 
 import irisone_bus
 import notification_policy as policy
+import state_intent
 
 # Configuration defaults
 DEFAULT_ELEVATION_THRESHOLD = 3.0
@@ -31,6 +32,7 @@ DEFAULT_ROOM_DELAY_MAX = 120
 # Entity constants
 SUN_ENTITY = "sun.sun"
 TIME_STATE_ENTITY = "irisone.time_state"
+INTENT_HEARTBEAT_S = 3600  # H-78: republish the intent hourly
 
 # State machine order for cumulative scene merging on init
 STATE_ORDER = ("night", "morning", "late_morning", "day", "evening", "early_night")
@@ -225,6 +227,8 @@ class EntityControl:
 class AutomaticLights(hass.Hass):
     """Automatic lighting control based on time and sun position."""
 
+    publish_intent: bool = False  # H-78; set from config in _load_config()
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.current_state: str = "night"
@@ -260,6 +264,9 @@ class AutomaticLights(hass.Hass):
         # the state the light had when the scene started ("before").
         self._pending: list[dict] = []
         self.resume_delay: float = DEFAULT_RESUME_DELAY_SECONDS
+        # H-78: what the current scene expects, for the 3-hourly state check.
+        self._intent: dict[str, str] = {}
+        self._intent_since: datetime.datetime | None = None
 
     def initialize(self):
         """Initialize the app."""
@@ -276,6 +283,10 @@ class AutomaticLights(hass.Hass):
         # H-67: publish at start too, or readers keep the pre-restart value
         # until the next transition (2026-12-02: late_morning until 21:18).
         self.set_state(TIME_STATE_ENTITY, state=self.current_state, replace=True)
+        self._set_intent(self.current_state)
+        if self.publish_intent:
+            self.run_every(self._publish_intent, "now+{}".format(INTENT_HEARTBEAT_S),
+                           INTENT_HEARTBEAT_S)
 
         self._register_listeners()
         self._schedule_daily_events()
@@ -331,6 +342,10 @@ class AutomaticLights(hass.Hass):
 
     def _load_config(self):
         """Load and validate all configuration from apps.yaml."""
+        publish = self.args.get("publish_intent", False)
+        if not isinstance(publish, bool):
+            raise ValueError("publish_intent must be true or false, got {!r}".format(publish))
+        self.publish_intent = publish
         self.morning_start = self._parse_time_config(
             "morning_start", DEFAULT_MORNING_START
         )
@@ -1656,8 +1671,37 @@ class AutomaticLights(hass.Hass):
         if scene_name in STATE_ORDER:  # manual test scenes are not part of the day
             self._save_scene_record(scene_name)
         self.set_state(TIME_STATE_ENTITY, state=scene_name, replace=True)  # T-78
+        self._set_intent(scene_name)
         self._no_transition_log_counter = 0
         self._activate_scene(scene_name, immediate=immediate)
+
+    def _set_intent(self, scene_name: str) -> None:
+        """H-78: the expectation is what the CURRENT scene commands, nothing more.
+
+        Scenes are deltas, and groups a scene does not name are left to people on
+        purpose (specific_lightning), so the cumulative state is not claimed.
+        """
+        if not self.publish_intent:
+            return
+        entities = (self._collect_scene_entities(scene_name)
+                    if scene_name in self.scenes else [])
+        self._intent = {ec.entity_id: "on" if ec.target_state else "off" for ec in entities}
+        self._intent_since = self.get_now()
+        self._publish_intent()
+
+    def _publish_intent(self, **kwargs) -> None:
+        """Write irisone.intent_<app>; hourly heartbeat keeps it fresh (6 h max age)."""
+        if not self.publish_intent or self._intent_since is None:
+            return
+        try:
+            state, attrs = state_intent.build_intent(
+                self.name, self.get_now(), self._intent, self._intent_since)
+            self.set_state(state_intent.intent_entity(self.name), state=state,
+                           attributes=attrs, replace=True, check_existence=False)
+        except (TypeError, AttributeError, NameError):
+            raise
+        except Exception as exc:
+            self.log("[I001] Could not publish the intent: {}".format(exc), level="WARNING")
 
     def _load_scene_record(self) -> tuple[str | None, float | None]:
         """The last scene applied and when (epoch), or (None, None)."""
