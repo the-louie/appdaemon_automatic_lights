@@ -36,6 +36,7 @@ States cycle: `night` -> `morning` -> `late_morning` -> `day` -> `evening` -> `e
 **Sun-driven transitions:**
 - **morning/late_morning -> day**: sun elevation rises above threshold (+ solar radiation if enabled)
 - **day -> evening**: sun elevation drops below threshold (or solar radiation drops)
+- **morning/late_morning -> evening** (H-81): the same falling-sun rule, for dark days when the light never passed the threshold while the sun rose, so `day` never started
 
 **Guards and protections:**
 - Evening transition is blocked if already in early_night or night

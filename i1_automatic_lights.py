@@ -36,6 +36,11 @@ INTENT_HEARTBEAT_S = 3600  # H-78: republish the intent hourly
 
 # State machine order for cumulative scene merging on init
 STATE_ORDER = ("night", "morning", "late_morning", "day", "evening", "early_night")
+# Evening is also reached straight from the morning states once the sun is falling and
+# it is dark (H-81). On a dark day (2026-12-12, 2026-12-14) the light never passed the
+# threshold while the sun was rising, so "day" never started, and evening, reachable
+# only from day, never came either: late_morning ran until early_night at 21:19.
+EVENING_FROM_STATES = ("morning", "late_morning", "day")
 
 # T-79: the last scene this app applied, kept across restarts so a restart only
 # replays the scenes it actually missed. Without it, every restart replayed the
@@ -1453,7 +1458,7 @@ class AutomaticLights(hass.Hass):
         ):
             self._start_scene("day")
         elif (
-            self.current_state == "day"
+            self.current_state in EVENING_FROM_STATES
             and not is_rising
             and (light_level < light_threshold or elevation < elev_threshold)
         ):
@@ -1472,7 +1477,7 @@ class AutomaticLights(hass.Hass):
         ):
             self._start_scene("day")
         elif (
-            self.current_state == "day"
+            self.current_state in EVENING_FROM_STATES
             and not is_rising
             and elevation < elev_threshold
         ):
