@@ -83,7 +83,13 @@ automatic_lights:
   # When to summarise the day. A day with NO transitions is reported as a
   # warning rather than passing quietly -- no transitions means the scheduler
   # did not fire, which is a bigger fault than one light being off.
-  audit_daily_report_time: "23:55:00"
+  # Before noon it reports the day before: 00:10 comes after the night scene
+  # has been verified (about 13 min after 23:45-23:50).
+  audit_daily_report_time: "00:10:00"
+
+  # Where the verified results are kept, so a restart or reload does not empty
+  # the daily report.
+  audit_history_file: /conf/automatic_lights_audit.json
 
   # ── Expected absences ────────────────────────────────────────────────
   # Entities that are SUPPOSED to be unavailable, so the reachability audit

@@ -10,7 +10,7 @@ import json
 import os
 import random
 import time
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 
 import appdaemon.plugins.hass.hassapi as hass
 
@@ -48,6 +48,9 @@ EVENING_FROM_STATES = ("morning", "late_morning", "day")
 # 2026-11-11 20:12). Older than this, the record says nothing about today and the
 # full replay is used. The longest real scene is a midsummer "day" of ~17 h.
 DEFAULT_SCENE_STATE_FILE = "/conf/automatic_lights_scene.json"
+# The verified scene results, kept on disk so a restart or reload does not
+# empty the daily report (H-83).
+DEFAULT_AUDIT_HISTORY_FILE = "/conf/automatic_lights_audit.json"
 SCENE_RECORD_MAX_AGE = 20 * 3600
 
 # T-80: a staggered scene takes 9-15 minutes (measured 2026-11-21..30: 555-923 s,
@@ -121,7 +124,9 @@ def resume_decision(before, current, target: bool) -> str:
 # how many results to keep, and when to summarise the day.
 DEFAULT_AUDIT_MARGIN_SECONDS = 30
 DEFAULT_AUDIT_HISTORY = 200
-DEFAULT_DAILY_REPORT_TIME = "23:55:00"
+# Just after midnight, for the day before (H-83): the night scene (23:45-23:50)
+# is verified about 13 min later, so a 23:55 report never counted it.
+DEFAULT_DAILY_REPORT_TIME = "00:10:00"
 
 # Notification. The channel matters: a notification that names no channel goes
 # to the companion app's default one, which on this household's phone is
@@ -233,6 +238,7 @@ class AutomaticLights(hass.Hass):
     """Automatic lighting control based on time and sun position."""
 
     publish_intent: bool = False  # H-78; set from config in _load_config()
+    audit_history_file: str | None = None  # H-83; set in initialize()
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -299,6 +305,9 @@ class AutomaticLights(hass.Hass):
 
         self._audit_lighting_groups("startup")
         self.scene_state_file = self.args.get("scene_state_file", DEFAULT_SCENE_STATE_FILE)
+        self.audit_history_file = self.args.get(
+            "audit_history_file", DEFAULT_AUDIT_HISTORY_FILE)
+        self.audit_history = self._load_audit_history()
         self.resume_delay = self._positive_number(
             self.args.get("resume_delay_seconds"), DEFAULT_RESUME_DELAY_SECONDS,
             "resume_delay_seconds")
@@ -951,6 +960,44 @@ class AutomaticLights(hass.Hass):
         self.audit_history.append(result)
         if len(self.audit_history) > self.audit_history_limit:
             del self.audit_history[: -self.audit_history_limit]
+        self._save_audit_history()
+
+    def _load_audit_history(self) -> list[AuditResult]:
+        """The results saved before a restart or reload (H-83); [] if none."""
+        if not self.audit_history_file:
+            return []
+        try:
+            with open(self.audit_history_file) as handle:
+                raw = json.load(handle)
+            history = [
+                AuditResult(
+                    scene=str(r["scene"]), when=str(r["when"]),
+                    checked=int(r["checked"]), skipped=int(r["skipped"]),
+                    diverged=[Divergence(**d) for d in r.get("diverged", [])],
+                    checked_ids=list(r.get("checked_ids", [])),
+                )
+                for r in raw
+            ]
+        except FileNotFoundError:
+            return []
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self.log("[V009] Audit history unreadable ({}); starting empty".format(exc),
+                     level="WARNING")
+            return []
+        return history[-self.audit_history_limit:]
+
+    def _save_audit_history(self) -> None:
+        """A failed write only costs the report the results before a restart."""
+        if not self.audit_history_file:
+            return
+        tmp = "{}.tmp".format(self.audit_history_file)
+        try:
+            with open(tmp, "w") as handle:
+                json.dump([asdict(r) for r in self.audit_history], handle)
+            os.replace(tmp, self.audit_history_file)
+        except OSError as exc:
+            self.log("[V010] Could not save the audit history ({})".format(exc),
+                     level="WARNING")
 
     def _now_text(self) -> str:
         return self.get_now().isoformat(timespec="seconds")
@@ -980,7 +1027,12 @@ class AutomaticLights(hass.Hass):
         stops being an opinion the moment there is a day of transitions with a
         pass or fail against each one.
         """
-        today = str(self._today())
+        # Run before noon, it reports the day before (the default runs at 00:10,
+        # after the night scene's verification, H-83).
+        day = self._today()
+        if int(self._now_text()[11:13]) < 12:
+            day -= datetime.timedelta(days=1)
+        today = str(day)
         todays = [r for r in self.audit_history if r.when.startswith(today)]
 
         if not todays:

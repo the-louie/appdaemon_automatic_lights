@@ -66,7 +66,7 @@ All log messages use bracketed codes for traceability:
 - `H0xx` — Entity on/off control
 - `S0xx` — Sensor reads and transition checks
 - `U0xx` — Reachability audit: entities that cannot respond to a command (U001-U013)
-- `V0xx` — Verification: whether a scene's commands actually took effect (V001-V008)
+- `V0xx` — Verification: whether a scene's commands actually took effect (V001-V010)
 - `N0xx` — Notification of divergences (N001-N006)
 - `I0xx` — Intent publishing for the expected-state check, H-78 (I001: the write failed)
 
@@ -131,6 +131,10 @@ every entity it commanded and compares against what it asked for.
 | `V006` | WARNING | daily report, with the worst offenders |
 | `V007` | INFO | daily report scheduled |
 | `V008` | **ERROR** | the daily report could not be scheduled |
+| `V009` | WARNING | the saved audit history (`audit_history_file`) is unreadable; starts empty |
+| `V010` | WARNING | the audit history could not be saved |
+
+**The report survives restarts (H-83).** Verified results are saved to `audit_history_file` (default `/conf/automatic_lights_audit.json`) and read back at start. The report runs at 00:10 by default and, run before noon, covers the day before, so the night scene (verified about 13 min after 23:45–23:50) is in its own day.
 
 **Unreachable entities are skipped here on purpose.** `U0xx` owns them; repeating them
 would bury the finding this exists for — the entity that *is* reachable, *did* accept the
