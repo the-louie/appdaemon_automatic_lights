@@ -218,10 +218,17 @@ class AuditResult:
     skipped: int
     diverged: list[Divergence]
     checked_ids: list[str] = field(default_factory=list)
+    # When the scene was activated. The night scene starts ~23:48 and is
+    # verified after midnight; the daily report counts it by this (H-83).
+    started: str = ""
 
     @property
     def clean(self) -> bool:
         return not self.diverged
+
+    @property
+    def day_text(self) -> str:
+        return (self.started or self.when)[:10]
 
 
 @dataclass
@@ -901,6 +908,7 @@ class AutomaticLights(hass.Hass):
         """
         scene_name = kwargs.get("scene")
         expectations = kwargs.get("expectations") or []
+        started = kwargs.get("started") or ""
 
         diverged: list[Divergence] = []
         checked_ids: list[str] = []
@@ -928,6 +936,7 @@ class AutomaticLights(hass.Hass):
             skipped=skipped,
             diverged=diverged,
             checked_ids=checked_ids,
+            started=started,
         )
         self._record_audit(result)
 
@@ -975,6 +984,7 @@ class AutomaticLights(hass.Hass):
                     checked=int(r["checked"]), skipped=int(r["skipped"]),
                     diverged=[Divergence(**d) for d in r.get("diverged", [])],
                     checked_ids=list(r.get("checked_ids", [])),
+                    started=str(r.get("started", "")),
                 )
                 for r in raw
             ]
@@ -1016,7 +1026,8 @@ class AutomaticLights(hass.Hass):
             )
         )
         handle = self.run_in(
-            self._verify_scene, delay, scene=scene_name, expectations=expectations
+            self._verify_scene, delay, scene=scene_name, expectations=expectations,
+            started=self._now_text(),
         )
         self._pending_timers.append(handle)
 
@@ -1033,7 +1044,7 @@ class AutomaticLights(hass.Hass):
         if int(self._now_text()[11:13]) < 12:
             day -= datetime.timedelta(days=1)
         today = str(day)
-        todays = [r for r in self.audit_history if r.when.startswith(today)]
+        todays = [r for r in self.audit_history if r.day_text == today]
 
         if not todays:
             self.log(
