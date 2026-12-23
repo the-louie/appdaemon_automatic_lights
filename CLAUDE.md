@@ -13,7 +13,7 @@ Single-file AppDaemon app (`i1_automatic_lights.py`) that automates lighting bas
   `appdaemon_watchdog`. Do not edit it here; re-copy. `test_policy_copies_match.py` turns
   drift into a test failure.
 - **Configuration**: `config.yaml` (live, gitignored) / `config.yaml.example` (committed reference)
-- **No tests or separate packages** — flat structure, deployed directly to AppDaemon's `apps` directory
+- **Flat structure, no packages** — deployed directly to AppDaemon's `apps` directory. The tests live outside this repository
 
 ### Key data structures
 
@@ -30,7 +30,7 @@ States cycle: `night` -> `morning` -> `late_morning` -> `day` -> `evening` -> `e
 **Scheduled transitions:**
 - **night -> morning**: scheduled at `morning_start` (with random offset -45 to -30 min)
 - **morning -> late_morning**: scheduled at `late_morning_start` (optional, no randomization)
-- **evening -> early_night**: scheduled at `early_night_start` (optional, with random offset -15 to -10 min)
+- **any daytime state -> early_night**: scheduled at `early_night_start` (optional, with random offset -15 to -10 min)
 - **early_night/evening -> night**: scheduled at `night_start` (with random offset -15 to -10 min)
 
 **Sun-driven transitions:**
@@ -42,7 +42,7 @@ States cycle: `night` -> `morning` -> `late_morning` -> `day` -> `evening` -> `e
 - Evening transition is blocked if already in early_night or night
 - Same-scene re-entry is blocked (unless `immediate=True` for manual triggers)
 - `late_morning` callback only fires from morning or night states
-- `early_night` callback only fires from evening state
+- `early_night` callback fires from any state except early_night and night, so a dark day with no evening still reaches it (logs `E010`)
 - Morning callback skips if already in day state
 - Pending stagger timers are cancelled before any new scene activation
 
@@ -57,17 +57,17 @@ Scene activation staggers entity changes across areas with random delays to simu
 ## Log codes
 
 All log messages use bracketed codes for traceability:
-- `A0xx` — Initialization and config loading (A001-A012)
+- `A0xx` — Initialization and config loading (A001-A013)
 - `B0xx` — Group and area setup
 - `D0xx` — Manual scene handling (D001-D006)
-- `E0xx` — State transitions / scene start (E001-E003)
+- `E0xx` — State transitions / scene start (E001-E003, E010)
 - `F0xx` — Scene activation
 - `G0xx` — Staggered control scheduling
 - `H0xx` — Entity on/off control
 - `S0xx` — Sensor reads and transition checks
 - `U0xx` — Reachability audit: entities that cannot respond to a command (U001-U013)
 - `V0xx` — Verification: whether a scene's commands actually took effect (V001-V010)
-- `N0xx` — Notification of divergences (N001-N006)
+- `N0xx` — Notification of divergences (N001-N007)
 - `I0xx` — Intent publishing for the expected-state check, H-78 (I001: the write failed)
 
 When adding new log lines, follow this convention and use the next available code in the appropriate range.
@@ -162,6 +162,7 @@ Added 2026-09-03 (S4-07). A divergence in the log is a divergence nobody sees.
 | `N004` | **ERROR** | one target failed; the others were still tried |
 | `N005` | INFO | divergences held by the repeat/quiet-hours policy |
 | `N006` | INFO | a light recovered, so its next failure counts as news again |
+| `N007` | WARNING | the notification gate decision could not be reported |
 
 Uses the shared `notification_policy.py`, byte-identical to the canonical copy in
 `appdaemon_watchdog` (`test_policy_copies_match.py` fails on drift). Quiet hours 22–07,
@@ -193,7 +194,7 @@ waiting for it — but it no longer logs `H001`/`H002` when the command cannot h
 ## Configuration keys
 
 Required: `morning_start`, `night_start`, `scenes`
-Optional: `late_morning_start`, `early_night_start`, `solar_radiation` (with `sensor`, `threshold`, `elevation_threshold`), `staggering` (with `light_delay_min/max`, `room_delay_min/max`), `expected_absent` (entity_id -> `reason` + `review`), `audit` (with `verify_margin_seconds`, `history`), `audit_daily_report_time`, `notify_targets`, `notification_channel`, `notification_priority`, `quiet_start`, `quiet_end`, `repeat_after`
+Optional: `late_morning_start`, `early_night_start`, `solar_radiation` (with `sensor`, `threshold`, `elevation_threshold`), `staggering` (with `light_delay_min/max`, `room_delay_min/max`), `expected_absent` (entity_id -> `reason` + `review`), `audit` (with `verify_margin_seconds`, `history`), `audit_daily_report_time`, `audit_history_file`, `scene_state_file`, `resume_delay_seconds`, `publish_intent`, `notify_targets`, `notification_channel`, `notification_priority`, `quiet_start`, `quiet_end`, `repeat_after`
 
 All time config values are validated at load time via `_parse_time_config` with fallback to defaults.
 
@@ -205,19 +206,12 @@ On init/restart, the app replays all predecessor scenes in state-machine order u
 
 ## Guidelines
 
-- Review the [AppDaemon documentation](https://appdaemon.readthedocs.io/en/latest/)
-- Robust error handling and logging, including context capture
-- Code style consistency using Ruff
-- Avoid duplicate code
-- Pay extra attention to logical errors
 - Configuration reference is in `config.yaml.example`
 
 ## Coding Practices
 
-- Descriptive variable and function names
 - Type hints on all function signatures
 - Detailed comments for complex logic, especially midnight-wrapping time comparisons
-- Rich error context for debugging
 - Use `str.format()` for log messages (not f-strings) — consistent with existing codebase
 - Constants at module level with descriptive names
 - `HA_UNAVAILABLE_STATES` frozenset for sensor validation
