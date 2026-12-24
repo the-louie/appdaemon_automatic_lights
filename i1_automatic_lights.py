@@ -1065,7 +1065,18 @@ class AutomaticLights(hass.Hass):
             "transitions": len(todays),
             "diverged": len(bad),
             "offenders": offenders,
+            "skipped": sum(r.skipped for r in todays),
         }
+
+        if not bad and summary["skipped"]:
+            # Not "clean": a light that was not checked proves nothing. 2026-12-16..22
+            # read "all verified clean" while a dead light was skipped in every scene.
+            self.log(
+                "[V005] Daily light report {}: {} transitions, every light that could "
+                "be checked is right; {} light checks skipped (unreachable or "
+                "expected absent)".format(today, len(todays), summary["skipped"])
+            )
+            return summary
 
         if not bad:
             self.log(
