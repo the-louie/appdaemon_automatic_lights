@@ -27,7 +27,7 @@ from dataclasses import dataclass
 
 IN_BED, UP, NOBODY = "in_bed", "up", "nobody_home"
 
-# The planned night starts 15-10 min before night_start, at random (as before).
+# The planned night starts 15-10 min before night_start, at random.
 PLANNED_FIRST_S = 15 * 60
 PLANNED_LAST_S = 10 * 60
 # While waiting for people who are up: this long without an answer counts as no
@@ -178,10 +178,13 @@ def _late(plan, answer, now, times, settings, pick):
 def scene_after_restart(calculated: str, plan: dict, now: float, times: Times,
                         last_scene, last_at, waiting_scene: str) -> str:
     """The clock alone is wrong twice: after an early night, and while night waits."""
-    if calculated == "night":
-        return waiting_scene if plan["waiting"] and now < times.latest else calculated
-    if last_scene == "night" and last_at is not None and times.earliest <= last_at <= now:
+    if calculated not in ("evening", "early_night", "night"):
+        return calculated  # it is morning
+    # Done and dark: somebody may have started it by hand before the earliest time.
+    if last_scene == "night" and last_at is not None and last_at <= now and (last_at >= times.earliest or plan["done"]):
         return "night"
+    if calculated == "night" and plan["waiting"] and now < times.latest:
+        return waiting_scene
     return calculated
 
 

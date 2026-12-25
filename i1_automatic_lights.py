@@ -1739,6 +1739,10 @@ class AutomaticLights(hass.Hass):
         now = self.get_now()
         times = bedtime_night.times_of(self.bedtime, self.parse_time(self.night_start), now)
         plan = self._tonights_plan(times.night)
+        if self.current_state == "night" and now.timestamp() >= times.earliest and not plan["done"]:
+            # Somebody started it by hand. That is tonight's night, also after a restart.
+            self._bedtime_plan = (times.night, dict(bedtime_night.DONE))
+            self._save_bedtime_plan({"night": times.night, **bedtime_night.DONE})
         if self.current_state == "night" or (now.timestamp() >= times.latest and not plan["waiting"] and not planned):
             return
         new, start, why = bedtime_night.step(
