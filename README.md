@@ -92,6 +92,24 @@ automatic_lights:
 - **Morning → Day**: When sun is rising AND elevation > threshold AND (light level > threshold OR solar radiation disabled)
 - **Day → Evening**: When sun is not rising AND (light level < threshold OR elevation < threshold)
 
+### Night that follows bedtime (optional, off by default)
+
+```yaml
+  bedtime_night:
+    entity: irisone.adults_in_bed    # who writes it is up to you, see below
+    earliest: "22:00"                # quote the times
+    latest: "01:30"
+    latest_new_years_eve: "03:00"    # optional, default as `latest`
+    after_minutes: [5, 20]           # optional, this is the default
+```
+
+- Everybody at home in bed before the planned night: night starts at a random moment between then and the planned time. It is cancelled if somebody gets up first.
+- Somebody still up at the planned time: night waits, and starts 5 to 20 minutes after all are in bed, or at `latest`.
+- Nobody home, or no answer: the planned time, as without the setting.
+- A restart keeps the decision (`bedtime_state_file`, default `/conf/automatic_lights_bedtime.json`).
+
+The entity's state is `in_bed`, `up`, `nobody_home` or anything else for "no answer". Its attribute `updated`, an ISO time with a time zone, must be less than 15 minutes old, so write it again every few minutes. A bad setting stops the app.
+
 ## Dependencies
 
 - Home Assistant
@@ -100,7 +118,7 @@ automatic_lights:
 
 ## Installation
 
-1. Copy `i1_automatic_lights.py` to your AppDaemon `apps` directory
+1. Copy the `.py` files to your AppDaemon `apps` directory
 2. Add configuration to your `apps.yaml` file
 3. Restart AppDaemon
 

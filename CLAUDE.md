@@ -54,11 +54,16 @@ Scene activation staggers entity changes across areas with random delays to simu
 
 `_calculate_state` handles `night_start` past midnight (e.g., "00:00" or "01:00"). Times between midnight and a post-midnight `night_start` are classified as evening/early_night, not night. The `early_night_start` comparison accounts for the case where `early_night_start` is before midnight but `now` is after midnight.
 
+### Night that follows bedtime (H-60, off unless `bedtime_night` is set)
+
+The rules are pure functions in `bedtime_night.py`: `step()` takes tonight's plan, the answer and the time, and gives the new plan and whether night starts now. The app looks once a minute, and when the ordinary night is due. A night lasts from noon to noon. `scene_after_restart()` corrects the clock's answer after a night that came early or still waits.
+
 ## Log codes
 
 All log messages use bracketed codes for traceability:
 - `A0xx` — Initialization and config loading (A001-A013)
 - `B0xx` — Group and area setup
+- `C0xx` — Night that follows bedtime (C001 on, C002 a decision, C003 another scene than the clock's after a restart, C004-C005 the plan file)
 - `D0xx` — Manual scene handling (D001-D006)
 - `E0xx` — State transitions / scene start (E001-E003, E010)
 - `F0xx` — Scene activation

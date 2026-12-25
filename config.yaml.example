@@ -11,6 +11,15 @@ automatic_lights:
   early_night_start: "21:30"    # Optional: dim before full night
   night_start: "23:30"
 
+  # Optional: night follows bedtime instead of the clock. Off when it is not here.
+  # See README, "Night that follows bedtime".
+  # bedtime_night:
+  #   entity: irisone.adults_in_bed   # in_bed, up, nobody_home; anything else = no answer
+  #   earliest: "22:00"
+  #   latest: "01:30"
+  #   latest_new_years_eve: "03:00"
+  #   after_minutes: [5, 20]
+
   # Optional solar radiation configuration
   solar_radiation:
     sensor: "sensor.outdoor_light_level"

@@ -14,6 +14,7 @@ from dataclasses import asdict, dataclass, field
 
 import appdaemon.plugins.hass.hassapi as hass
 
+import bedtime_night
 import irisone_bus
 import notification_policy as policy
 import state_intent
@@ -51,6 +52,8 @@ DEFAULT_SCENE_STATE_FILE = "/conf/automatic_lights_scene.json"
 # The verified scene results, kept on disk so a restart or reload does not
 # empty the daily report (H-83).
 DEFAULT_AUDIT_HISTORY_FILE = "/conf/automatic_lights_audit.json"
+# Tonight's decision when night follows bedtime, kept so a restart does not forget it.
+DEFAULT_BEDTIME_FILE = "/conf/automatic_lights_bedtime.json"
 SCENE_RECORD_MAX_AGE = 20 * 3600
 
 # T-80: a staggered scene takes 9-15 minutes (measured 2026-11-21..30: 555-923 s,
@@ -246,6 +249,8 @@ class AutomaticLights(hass.Hass):
 
     publish_intent: bool = False  # H-78; set from config in _load_config()
     audit_history_file: str | None = None  # H-83; set in initialize()
+    bedtime: bedtime_night.Settings | None = None  # night follows bedtime; off by default
+    _bedtime_plan: tuple[str, dict] | None = None  # (night, plan)
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -297,7 +302,8 @@ class AutomaticLights(hass.Hass):
 
         self._load_config()
         self._setup_groups_and_areas()
-        self.current_state = self._calculate_state()
+        self.scene_state_file = self.args.get("scene_state_file", DEFAULT_SCENE_STATE_FILE)
+        self.current_state = self._state_after_restart(self._calculate_state())
         # H-67: publish at start too, or readers keep the pre-restart value
         # until the next transition (2026-12-02: late_morning until 21:18).
         self.set_state(TIME_STATE_ENTITY, state=self.current_state, replace=True)
@@ -311,7 +317,6 @@ class AutomaticLights(hass.Hass):
         self._schedule_daily_report()
 
         self._audit_lighting_groups("startup")
-        self.scene_state_file = self.args.get("scene_state_file", DEFAULT_SCENE_STATE_FILE)
         self.audit_history_file = self.args.get(
             "audit_history_file", DEFAULT_AUDIT_HISTORY_FILE)
         self.audit_history = self._load_audit_history()
@@ -379,6 +384,9 @@ class AutomaticLights(hass.Hass):
         self.night_start = self._parse_time_config(
             "night_start", DEFAULT_NIGHT_START
         )
+        self.bedtime = bedtime_night.read_settings(
+            self.args.get("bedtime_night"), self.parse_time(self.night_start), self.parse_time)
+        self.bedtime_file = self.args.get("bedtime_state_file", DEFAULT_BEDTIME_FILE)
         self.scenes = self.args.get("scenes", {})
         self.expected_absent = self._load_expected_absent()
 
@@ -553,6 +561,12 @@ class AutomaticLights(hass.Hass):
                 self.night_start
             )
         )
+
+        if self.bedtime:
+            self.run_every(self._look_at_bedtime, "now+60", 60)
+            self.log("[C001] Night follows bedtime ({}): from {}, at the latest {}, on New Year's Eve {}".format(
+                self.bedtime.entity, self.bedtime.earliest, self.bedtime.latest,
+                self.bedtime.latest_new_years_eve))
 
     # ── Group and area setup ───────────────────────────────────────
 
@@ -1713,7 +1727,78 @@ class AutomaticLights(hass.Hass):
 
     def _on_night_schedule(self, **kwargs):
         """Scheduled night callback."""
-        self._start_scene("night")
+        if self.bedtime and self.current_state != "night":
+            self._look_at_bedtime(planned=True)
+        else:
+            self._start_scene("night")
+
+    # ── Night that follows bedtime ─────────────────────────────────
+
+    def _look_at_bedtime(self, planned: bool = False, **kwargs) -> None:
+        """Every minute, and when the ordinary night is due. The rules are in bedtime_night."""
+        now = self.get_now()
+        times = bedtime_night.times_of(self.bedtime, self.parse_time(self.night_start), now)
+        plan = self._tonights_plan(times.night)
+        if self.current_state == "night" or (now.timestamp() >= times.latest and not plan["waiting"] and not planned):
+            return
+        new, start, why = bedtime_night.step(
+            plan, self._bedtime_answer(now.timestamp()), now.timestamp(), times, self.bedtime, random.uniform, planned)
+        if why:
+            self.log("[C002] Bedtime: {}".format(why.format(
+                due=self._clock(new["due"]), latest=self._clock(times.latest))))
+        if new != plan:
+            self._bedtime_plan = (times.night, new)
+            self._save_bedtime_plan({"night": times.night, **new})
+        if start:
+            self._start_scene("night")
+
+    def _bedtime_answer(self, now: float) -> str | None:
+        """in_bed, up, nobody_home, or None when the signal is missing, old or something else."""
+        answer = irisone_bus.read_fact(self.get_state(self.bedtime.entity, attribute="all"), now)
+        return answer if answer in (bedtime_night.IN_BED, bedtime_night.UP, bedtime_night.NOBODY) else None
+
+    def _clock(self, epoch: float | None) -> str:
+        if epoch is None:
+            return "-"
+        return datetime.datetime.fromtimestamp(epoch, self.get_now().tzinfo).strftime("%H:%M")
+
+    def _state_after_restart(self, calculated: str) -> str:
+        """The clock's answer, corrected for a night that came early or still waits."""
+        if not self.bedtime:
+            return calculated
+        now = self.get_now()
+        times = bedtime_night.times_of(self.bedtime, self.parse_time(self.night_start), now)
+        state = bedtime_night.scene_after_restart(
+            calculated, self._tonights_plan(times.night), now.timestamp(), times, *self._load_scene_record(),
+            "early_night" if self.early_night_start else "evening")
+        if state != calculated:
+            self.log("[C003] Restart: '{}' tonight, not '{}' as the clock says".format(state, calculated))
+        return state
+
+    def _tonights_plan(self, night: str) -> dict:
+        """The file is only for restarts, so a full disk costs nothing until the next one."""
+        if self._bedtime_plan is None or self._bedtime_plan[0] != night:
+            self._bedtime_plan = (night, self._load_bedtime_plan(night))
+        return self._bedtime_plan[1]
+
+    def _load_bedtime_plan(self, night: str) -> dict:
+        try:
+            with open(self.bedtime_file) as handle:
+                return bedtime_night.clean_plan(json.load(handle), night)
+        except FileNotFoundError:
+            return dict(bedtime_night.EMPTY)
+        except (OSError, ValueError) as exc:
+            self.log("[C004] Tonight's bedtime plan is unreadable ({}); starting over".format(exc), level="WARNING")
+            return dict(bedtime_night.EMPTY)
+
+    def _save_bedtime_plan(self, plan: dict) -> None:
+        tmp = "{}.tmp".format(self.bedtime_file)
+        try:
+            with open(tmp, "w") as handle:
+                json.dump(plan, handle)
+            os.replace(tmp, self.bedtime_file)
+        except OSError as exc:
+            self.log("[C005] Could not save tonight's bedtime plan ({})".format(exc), level="WARNING")
 
     def _start_scene(self, scene_name: str, *, immediate: bool = False):
         """Transition to a new scene and activate it.
