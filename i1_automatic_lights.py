@@ -65,6 +65,12 @@ SCENE_RECORD_MAX_AGE = 20 * 3600
 DEFAULT_RESUME_DELAY_SECONDS = 60.0
 
 
+# The longest a scheduled scene comes before its configured time (_schedule_daily_events).
+SCENE_MAX_EARLY = datetime.timedelta(minutes=45)
+# The "room" of a lamp that has none in Home Assistant.
+NO_ROOM = "unknown"
+
+
 def scenes_to_replay(last_scene, last_at, target, now, max_age=SCENE_RECORD_MAX_AGE):
     """The scenes a (re)starting app must apply to reach `target`.
 
@@ -103,6 +109,24 @@ def unsent_to_resume(last_scene, last_at, target, now, unsent, replayed,
             or STATE_ORDER.index(last_scene) > STATE_ORDER.index(target)):
         return []
     return [u for u in unsent if u["entity"] not in replayed]
+
+
+def came_early(calculated, last_scene, last_at, now):
+    """The recorded scene when it is ahead of the clock, else None.
+
+    The clock rules use the plain times, but morning, early night and night start up to
+    45 minutes before them. A restart in between went back to the scene before: the
+    house was lit again just before midnight (T-101). `now` and `last_at` are aware
+    datetimes. The night counts from noon to noon, for people also start it by hand.
+    """
+    if last_at is None or last_at > now:
+        return None
+    half_day = datetime.timedelta(hours=12)
+    if last_scene == "night" and calculated in ("evening", "early_night"):
+        return "night" if (last_at - half_day).date() == (now - half_day).date() else None
+    if (last_scene, calculated) in (("morning", "night"), ("early_night", "evening"), ("early_night", "day")):
+        return last_scene if now - last_at <= SCENE_MAX_EARLY else None
+    return None
 
 
 def resume_decision(before, current, target: bool) -> str:
@@ -313,7 +337,6 @@ class AutomaticLights(hass.Hass):
                            INTENT_HEARTBEAT_S)
 
         self._register_listeners()
-        self._schedule_daily_events()
         self._schedule_daily_report()
 
         self._audit_lighting_groups("startup")
@@ -347,6 +370,8 @@ class AutomaticLights(hass.Hass):
                     ", ".join(u["entity"] for u in self._pending), self.resume_delay))
             self._pending_timers.append(self.run_in(self._resume_unsent, self.resume_delay))
 
+        # Last: a random time that has just passed fires at once, on top of the start.
+        self._schedule_daily_events()
         self.log("[A003] Initialization complete: state={}".format(self.current_state))
 
     # ── Configuration ──────────────────────────────────────────────
@@ -1382,6 +1407,15 @@ class AutomaticLights(hass.Hass):
                 )
             )
 
+        # A lamp without a room was never lit, and nothing said so (H-143).
+        roomless = sorted(configured_entities - self.entity_to_area.keys())
+        for group_id, group_set in group_sets.items():
+            without = [e for e in roomless if e in group_set]
+            if without:
+                self.group_area_entities[group_id][NO_ROOM] = without
+        if roomless:
+            self.log("[B018] No room in Home Assistant, driven anyway: {}".format(", ".join(roomless)), level="WARNING")
+
         for group_id, area_entities in self.group_area_entities.items():
             total = sum(len(e) for e in area_entities.values())
             self.log(
@@ -1422,7 +1456,7 @@ class AutomaticLights(hass.Hass):
                 continue
 
             for area_id in sorted(area_entities):
-                area_name = self.area_name(area_id)
+                area_name = NO_ROOM if area_id == NO_ROOM else self.area_name(area_id)
                 self.log("[B013]   {}:".format(area_name))
                 for entity in sorted(area_entities[area_id]):
                     self.log("[B014]     - {}".format(entity))
@@ -1768,12 +1802,19 @@ class AutomaticLights(hass.Hass):
 
     def _state_after_restart(self, calculated: str) -> str:
         """The clock's answer, corrected for a night that came early or still waits."""
+        now = self.get_now()
+        last_scene, last_at = self._load_scene_record()
+        if not (self.bedtime and last_scene == "night"):  # bedtime_night has its own rule for the night
+            applied = None if last_at is None else datetime.datetime.fromtimestamp(last_at, now.tzinfo)
+            early = came_early(calculated, last_scene, applied, now)
+            if early:
+                self.log("[A014] Restart: '{}' has already started, the clock says '{}'".format(early, calculated))
+                calculated = early
         if not self.bedtime:
             return calculated
-        now = self.get_now()
         times = bedtime_night.times_of(self.bedtime, self.parse_time(self.night_start), now)
         state = bedtime_night.scene_after_restart(
-            calculated, self._tonights_plan(times.night), now.timestamp(), times, *self._load_scene_record(),
+            calculated, self._tonights_plan(times.night), now.timestamp(), times, last_scene, last_at,
             "early_night" if self.early_night_start else "evening")
         if state != calculated:
             self.log("[C003] Restart: '{}' tonight, not '{}' as the clock says".format(state, calculated))
@@ -1972,7 +2013,7 @@ class AutomaticLights(hass.Hass):
                         EntityControl(
                             entity_id=entity_id,
                             target_state=target,
-                            area=self.entity_to_area.get(entity_id, "unknown"),
+                            area=self.entity_to_area.get(entity_id, NO_ROOM),
                             group=group_name,
                         )
                     )
@@ -2052,7 +2093,7 @@ class AutomaticLights(hass.Hass):
                         EntityControl(
                             entity_id=entity_id,
                             target_state=target_state,
-                            area=self.entity_to_area.get(entity_id, "unknown"),
+                            area=self.entity_to_area.get(entity_id, NO_ROOM),
                             group=group_name,
                         )
                     )
