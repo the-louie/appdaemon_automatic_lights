@@ -54,6 +54,8 @@ DEFAULT_SCENE_STATE_FILE = "/conf/automatic_lights_scene.json"
 DEFAULT_AUDIT_HISTORY_FILE = "/conf/automatic_lights_audit.json"
 # Tonight's decision when night follows bedtime, kept so a restart does not forget it.
 DEFAULT_BEDTIME_FILE = "/conf/automatic_lights_bedtime.json"
+# A look comes every minute, so a night that has not started this long after the latest time was missed.
+BEDTIME_OVER_S = 300
 SCENE_RECORD_MAX_AGE = 20 * 3600
 
 # T-80: a staggered scene takes 9-15 minutes (measured 2026-11-21..30: 555-923 s,
@@ -1774,9 +1776,9 @@ class AutomaticLights(hass.Hass):
     def _look_at_bedtime(self, planned: bool = False, **kwargs) -> None:
         """Every minute, and when the ordinary night is due. The rules are in bedtime_night."""
         now = self.get_now()
-        if now.hour < 12 and self.current_state in ("morning", "late_morning", "day"):
-            return  # the app was down when night should have come; the morning is not the time for it
         times = bedtime_night.times_of(self.bedtime, self.parse_time(self.night_start), now)
+        if now.timestamp() >= times.latest + BEDTIME_OVER_S:
+            return  # the app was down when night should have come, and now it is too late
         plan = self._tonights_plan(times.night)
         if self.current_state == "night" and now.timestamp() >= times.earliest and not plan["done"]:
             # Somebody started it by hand. That is tonight's night, also after a restart.
@@ -1927,7 +1929,7 @@ class AutomaticLights(hass.Hass):
             return str(data["scene"]), at
         except FileNotFoundError:
             return None, None
-        except (OSError, ValueError, KeyError, TypeError) as exc:
+        except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:
             self.log("[F011] Scene record unreadable ({}); full replay".format(exc),
                      level="WARNING")
             return None, None
