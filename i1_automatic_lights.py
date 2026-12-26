@@ -895,16 +895,17 @@ class AutomaticLights(hass.Hass):
             in_home, _ = irisone_bus.presence_for_target(domain, target, now_epoch)
             _, gate_reason = policy.should_notify(policy.URGENT, in_home)
             self._report_gate(",".join(sorted(sending)), target, gate_reason)
-            if not message_gate.passes(self, message_gate.NOW, "Lampor", ",".join(sorted(sending)), target, body):
-                continue
             try:
-                self.call_service(
-                    "notify/{}".format(target),
-                    title="Lights did not do as told",
-                    message=body,
-                    data=self._notification_data(),
-                )
-                sent.append(target)
+                outcome, _ = message_gate.deliver(
+                    self, message_gate.NOW, "Lampor", ",".join(sorted(sending)), target, body,
+                    lambda t=target: self.call_service(
+                        "notify/{}".format(t),
+                        title="Lights did not do as told",
+                        message=body,
+                        data=self._notification_data(),
+                    ))
+                if outcome != message_gate.OUT_KEPT:
+                    sent.append(target)
             except Exception as exc:
                 if isinstance(exc, (TypeError, AttributeError, NameError)):
                     raise
