@@ -16,6 +16,7 @@ import appdaemon.plugins.hass.hassapi as hass
 
 import bedtime_night
 import irisone_bus
+import message_gate
 import notification_policy as policy
 import state_intent
 
@@ -894,6 +895,8 @@ class AutomaticLights(hass.Hass):
             in_home, _ = irisone_bus.presence_for_target(domain, target, now_epoch)
             _, gate_reason = policy.should_notify(policy.URGENT, in_home)
             self._report_gate(",".join(sorted(sending)), target, gate_reason)
+            if not message_gate.passes(self, message_gate.NOW, "Lampor", ",".join(sorted(sending)), target, body):
+                continue
             try:
                 self.call_service(
                     "notify/{}".format(target),
