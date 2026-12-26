@@ -865,7 +865,7 @@ class AutomaticLights(hass.Hass):
             quiet_end=self.quiet_end,
             repeat_after=self.repeat_after,
         )
-        self._notify_state = new_state
+        before, self._notify_state = self._notify_state, new_state
 
         if held:
             self.log(
@@ -890,7 +890,7 @@ class AutomaticLights(hass.Hass):
         # stated (IQ-12) and counted (IQ-28). Never dropping is also why apply()'s
         # mark above needs no uncommit here.
         domain = self.get_state(irisone_bus.DOMAIN)
-        sent = []
+        sent, reached = [], False
         for target in self.notify_targets:
             in_home, _ = irisone_bus.presence_for_target(domain, target, now_epoch)
             _, gate_reason = policy.should_notify(policy.URGENT, in_home)
@@ -904,6 +904,10 @@ class AutomaticLights(hass.Hass):
                         message=body,
                         data=self._notification_data(),
                     ))
+                if outcome == message_gate.OUT_FAILED:
+                    self.log("[N004] Home Assistant did not take the message to {}".format(target), level="WARNING")
+                    continue
+                reached = True
                 if outcome != message_gate.OUT_KEPT:
                     sent.append(target)
             except Exception as exc:
@@ -914,6 +918,9 @@ class AutomaticLights(hass.Hass):
                     "[N004] Could not notify {}: {}".format(target, exc),
                     level="ERROR",
                 )
+        if not reached:  # nobody was told: the next audit tries again, not the one after repeat_after
+            for key in sending:
+                self._notify_state = policy.uncommit(self._notify_state, before, key)
         self.log(
             "[N003] Notified {} about {} light divergence(s)".format(
                 ", ".join(sent) or "nobody", len(sending)
