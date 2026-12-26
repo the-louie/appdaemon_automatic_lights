@@ -67,8 +67,8 @@ DEFAULT_RESUME_DELAY_SECONDS = 60.0
 
 # The longest a scheduled scene comes before its configured time (_schedule_daily_events).
 SCENE_MAX_EARLY = datetime.timedelta(minutes=45)
-# The "room" of a lamp that has none in Home Assistant.
-NO_ROOM = "unknown"
+# The "room" of a lamp that has none in Home Assistant. No area id can look like this.
+NO_ROOM = "(no room)"
 
 
 def scenes_to_replay(last_scene, last_at, target, now, max_age=SCENE_RECORD_MAX_AGE):
@@ -111,20 +111,23 @@ def unsent_to_resume(last_scene, last_at, target, now, unsent, replayed,
     return [u for u in unsent if u["entity"] not in replayed]
 
 
-def came_early(calculated, last_scene, last_at, now):
+def came_early(calculated: str, last_scene: str | None, last_at: datetime.datetime | None,
+               now: datetime.datetime) -> str | None:
     """The recorded scene when it is ahead of the clock, else None.
 
     The clock rules use the plain times, but morning, early night and night start up to
-    45 minutes before them. A restart in between went back to the scene before: the
-    house was lit again just before midnight (T-101). `now` and `last_at` are aware
-    datetimes. The night counts from noon to noon, for people also start it by hand.
+    45 minutes before them. Going by the clock alone, a restart in between would go back
+    to the scene before and light the house just before midnight. In summer "day" can come
+    before the morning's time too. `now` and `last_at` are aware datetimes. The night counts
+    from noon to noon, for people also start it by hand.
     """
     if last_at is None or last_at > now:
         return None
     half_day = datetime.timedelta(hours=12)
     if last_scene == "night" and calculated in ("evening", "early_night"):
         return "night" if (last_at - half_day).date() == (now - half_day).date() else None
-    if (last_scene, calculated) in (("morning", "night"), ("early_night", "evening"), ("early_night", "day")):
+    if (last_scene, calculated) in (("morning", "night"), ("day", "night"), ("early_night", "evening"),
+                                    ("early_night", "day")):
         return last_scene if now - last_at <= SCENE_MAX_EARLY else None
     return None
 
@@ -1407,7 +1410,7 @@ class AutomaticLights(hass.Hass):
                 )
             )
 
-        # A lamp without a room was never lit, and nothing said so (H-143).
+        # The scenes go room by room, so a lamp without one needs a room of its own to be lit.
         roomless = sorted(configured_entities - self.entity_to_area.keys())
         for group_id, group_set in group_sets.items():
             without = [e for e in roomless if e in group_set]
@@ -1771,6 +1774,8 @@ class AutomaticLights(hass.Hass):
     def _look_at_bedtime(self, planned: bool = False, **kwargs) -> None:
         """Every minute, and when the ordinary night is due. The rules are in bedtime_night."""
         now = self.get_now()
+        if now.hour < 12 and self.current_state in ("morning", "late_morning", "day"):
+            return  # the app was down when night should have come; the morning is not the time for it
         times = bedtime_night.times_of(self.bedtime, self.parse_time(self.night_start), now)
         plan = self._tonights_plan(times.night)
         if self.current_state == "night" and now.timestamp() >= times.earliest and not plan["done"]:
@@ -1804,12 +1809,11 @@ class AutomaticLights(hass.Hass):
         """The clock's answer, corrected for a night that came early or still waits."""
         now = self.get_now()
         last_scene, last_at = self._load_scene_record()
-        if not (self.bedtime and last_scene == "night"):  # bedtime_night has its own rule for the night
-            applied = None if last_at is None else datetime.datetime.fromtimestamp(last_at, now.tzinfo)
-            early = came_early(calculated, last_scene, applied, now)
-            if early:
-                self.log("[A014] Restart: '{}' has already started, the clock says '{}'".format(early, calculated))
-                calculated = early
+        applied = None if last_at is None else datetime.datetime.fromtimestamp(last_at, now.tzinfo)
+        early = came_early(calculated, last_scene, applied, now)
+        if early:
+            self.log("[A014] Restart: '{}' has already started, the clock says '{}'".format(early, calculated))
+            calculated = early
         if not self.bedtime:
             return calculated
         times = bedtime_night.times_of(self.bedtime, self.parse_time(self.night_start), now)
@@ -1917,7 +1921,10 @@ class AutomaticLights(hass.Hass):
         try:
             with open(self.scene_state_file) as handle:
                 data = json.load(handle)
-            return str(data["scene"]), float(data["at"])
+            at = float(data["at"])
+            if not 0 <= at < 1e11:  # also NaN, and a time in milliseconds
+                raise ValueError("the time {} makes no sense".format(at))
+            return str(data["scene"]), at
         except FileNotFoundError:
             return None, None
         except (OSError, ValueError, KeyError, TypeError) as exc:
