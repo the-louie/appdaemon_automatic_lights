@@ -57,6 +57,8 @@ automatic_lights:
   #
   # Service names WITHOUT the notify. domain: `mobile_app_phone`, not
   # `notify.mobile_app_phone`. A prefixed name is corrected and reported.
+  # One phone. With several, a phone that was not reached is not tried again when another was. Give each
+  # phone its own policy state first (key per phone, as i1_door_open.py does), not a list beside it.
   notify_targets:
     - mobile_app_phone
 
